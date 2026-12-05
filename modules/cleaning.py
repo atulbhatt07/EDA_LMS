@@ -1,129 +1,282 @@
-import streamlit as st
 import pandas as pd
-import numpy as np
+import streamlit as st
+
+from modules.analysis_utils import classify_columns, numeric_values
+
+
+def _working_copy():
+    if st.session_state.original_df is None:
+        return None
+    if st.session_state.cleaned_df is None:
+        st.session_state.cleaned_df = st.session_state.original_df.copy(deep=True)
+    return st.session_state.cleaned_df
+
 
 def _log(message):
     st.session_state.cleaning_log.append(message)
 
+
+def _save_cleaning_update(df, message):
+    st.session_state.cleaned_df = df
+    _log(message)
+    for key in [
+        "cleaning_reviewed",
+        "eda_completed",
+        "visualization_reviewed",
+        "outliers_reviewed",
+        "transformations_reviewed"
+    ]:
+        st.session_state[key] = False
+
+
+def _save_transformation(df, message):
+    st.session_state.cleaned_df = df
+    st.session_state.transformations_reviewed = False
+    _log(message)
+
+
 def render_cleaning():
     if st.session_state.original_df is None:
-        st.info("Upload a CSV dataset first."); return
-    if not st.session_state.eda_completed:
-        st.warning("Complete and mark the EDA review before cleaning. Open Exploratory Data Analysis first.")
+        st.info("Upload a CSV or Excel dataset first.")
         return
-    if st.session_state.cleaned_df is None:
-        st.session_state.cleaned_df = st.session_state.original_df.copy(deep=True)
-    df = st.session_state.cleaned_df
-    st.write("All actions below apply to a working copy. The original uploaded CSV remains unchanged.")
+
+    df = _working_copy()
+    st.write(
+        "Review missing values and duplicate rows before analysis. "
+        "All changes apply to a working copy; the uploaded file stays unchanged."
+    )
     st.caption(f"Working copy: {len(df):,} rows × {len(df.columns):,} columns")
-    with st.expander("1 · Missing values", expanded=True):
+
+    with st.expander("Missing values", expanded=True):
         missing_cols = df.columns[df.isna().any()].tolist()
-        if not missing_cols: st.success("No missing values found.")
+        if not missing_cols:
+            st.success("No missing values found.")
         else:
             col = st.selectbox("Column", missing_cols, key="miss_col")
-            method = st.selectbox("Action", ["Drop rows missing this column", "Fill with mean", "Fill with median", "Fill with mode", "Fill with custom value"], key="miss_method")
-            custom = st.text_input("Custom fill value", key="custom_fill") if method == "Fill with custom value" else None
+            methods = ["Drop rows missing this column"]
+            if pd.api.types.is_numeric_dtype(df[col]):
+                methods.extend(["Fill with mean", "Fill with median"])
+            methods.extend(["Fill with mode", "Fill with custom value"])
+            method = st.selectbox("Action", methods, key="miss_method")
+            custom = (
+                st.text_input("Custom fill value", key="custom_fill")
+                if method == "Fill with custom value" else None
+            )
+
             if st.button("Apply missing-value action"):
-                if method == "Drop rows missing this column":
-                    before=len(df); st.session_state.cleaned_df = df.dropna(subset=[col]).copy(); _log(f"Dropped {before-len(st.session_state.cleaned_df)} rows missing {col}.")
-                elif method == "Fill with mean":
-                    if not pd.api.types.is_numeric_dtype(df[col]): st.error("Mean is only available for numerical columns.")
-                    else: st.session_state.cleaned_df[col] = df[col].fillna(df[col].mean()); _log(f"Filled missing {col} values with mean.")
-                elif method == "Fill with median":
-                    if not pd.api.types.is_numeric_dtype(df[col]): st.error("Median is only available for numerical columns.")
-                    else: st.session_state.cleaned_df[col] = df[col].fillna(df[col].median()); _log(f"Filled missing {col} values with median.")
-                elif method == "Fill with mode":
-                    mode=df[col].mode(dropna=True)
-                    if mode.empty: st.error("No mode is available for this column.")
-                    else: st.session_state.cleaned_df[col] = df[col].fillna(mode.iloc[0]); _log(f"Filled missing {col} values with mode.")
+                updated = df.copy(deep=True)
+                try:
+                    if method == "Drop rows missing this column":
+                        before = len(updated)
+                        updated = updated.dropna(subset=[col])
+                        message = f"Dropped {before - len(updated)} rows missing {col}."
+                    elif method == "Fill with mean":
+                        value = updated[col].mean()
+                        if pd.isna(value):
+                            raise ValueError(f"No mean is available for {col}.")
+                        updated[col] = updated[col].fillna(value)
+                        message = f"Filled missing {col} values with mean."
+                    elif method == "Fill with median":
+                        value = updated[col].median()
+                        if pd.isna(value):
+                            raise ValueError(f"No median is available for {col}.")
+                        updated[col] = updated[col].fillna(value)
+                        message = f"Filled missing {col} values with median."
+                    elif method == "Fill with mode":
+                        modes = updated[col].mode(dropna=True)
+                        if modes.empty:
+                            raise ValueError(f"No mode is available for {col}.")
+                        updated[col] = updated[col].fillna(modes.iloc[0])
+                        message = f"Filled missing {col} values with mode."
+                    else:
+                        value = custom
+                        if pd.api.types.is_numeric_dtype(updated[col]):
+                            value = float(custom)
+                        updated[col] = updated[col].fillna(value)
+                        message = f"Filled missing {col} values with a custom value."
+                except (TypeError, ValueError) as exc:
+                    st.error(f"Could not apply this action: {exc}")
                 else:
-                    value = custom
-                    if pd.api.types.is_numeric_dtype(df[col]):
-                        try: value = float(custom)
-                        except (TypeError, ValueError): st.error("Enter a valid numeric fill value."); value=None
-                    if value is not None: st.session_state.cleaned_df[col] = df[col].fillna(value); _log(f"Filled missing {col} values with a custom value.")
-                st.rerun()
-    with st.expander("2 · Duplicate rows"):
-        count=int(df.duplicated().sum()); st.write(f"Duplicate rows currently detected: **{count}**")
+                    _save_cleaning_update(updated, message)
+                    st.rerun()
+
+    with st.expander("Duplicate rows"):
+        duplicate_count = int(df.duplicated().sum())
+        st.write(f"Duplicate rows currently detected: **{duplicate_count}**")
         if st.button("Remove duplicate rows"):
-            st.session_state.cleaned_df = df.drop_duplicates().copy(); _log(f"Removed {count} duplicate rows."); st.rerun()
-    with st.expander("3 · Outliers (IQR)"):
-        nums=df.select_dtypes(include="number").columns.tolist()
-        if not nums: st.info("No numerical columns.")
+            updated = df.drop_duplicates().copy()
+            _save_cleaning_update(
+                updated, f"Removed {duplicate_count} duplicate rows."
+            )
+            st.rerun()
+
+    st.markdown("### Cleaning review")
+    metric_a, metric_b = st.columns(2)
+    metric_a.metric("Missing cells remaining", f"{int(df.isna().sum().sum()):,}")
+    metric_b.metric("Duplicate rows remaining", f"{int(df.duplicated().sum()):,}")
+    st.caption(
+        "You can continue with known data-quality issues; review them here and "
+        "decide whether they need treatment for your analysis."
+    )
+    if st.button("Mark data cleaning reviewed", type="primary"):
+        st.session_state.cleaning_reviewed = True
+        st.success("Cleaning review complete. Continue to EDA.")
+
+    st.markdown("### Working data preview")
+    st.dataframe(df.head(20), use_container_width=True)
+
+
+def render_transformations():
+    if st.session_state.original_df is None:
+        st.info("Upload a CSV or Excel dataset first.")
+        return
+    if not st.session_state.eda_completed or not st.session_state.outliers_reviewed:
+        st.warning(
+            "Mark the EDA review complete and review outliers before transforming "
+            "the dataset."
+        )
+        return
+
+    df = _working_copy()
+    if len(df.columns) == 0:
+        st.error("No columns remain to transform.")
+        return
+
+    st.write(
+        "Apply outlier treatments and structural changes after reviewing the "
+        "dataset. Every successful operation is added to the activity log."
+    )
+    st.caption(f"Working copy: {len(df):,} rows × {len(df.columns):,} columns")
+
+    with st.expander("Outlier treatment (IQR)", expanded=True):
+        numeric_cols = classify_columns(df)["numerical"]
+        if not numeric_cols:
+            st.info("No numerical columns are available.")
         else:
-            col=st.selectbox("Numerical column", nums, key="out_col")
-            q1,q3=df[col].quantile([.25,.75]); iqr=q3-q1; low=q1-1.5*iqr; high=q3+1.5*iqr
-            mask=(df[col]<low)|(df[col]>high); count=int(mask.sum())
-            st.write(f"Detected **{count}** IQR outliers. Bounds: {low:.4g} to {high:.4g}")
-            action=st.radio("Treatment", ["Remove outlier rows", "Cap values to IQR bounds"], horizontal=True)
-            if st.button("Apply outlier treatment"):
-                if action=="Remove outlier rows": st.session_state.cleaned_df=df.loc[~mask].copy(); _log(f"Removed {count} rows with IQR outliers in {col}.")
-                else: st.session_state.cleaned_df=df.copy(); st.session_state.cleaned_df[col]=df[col].clip(low,high); _log(f"Capped {count} IQR outliers in {col}.")
-                st.rerun()
-    with st.expander("4 · Data types"):
-        col=st.selectbox("Column to convert", df.columns, key="dtype_col")
-        dtype=st.selectbox("Target type", ["string", "integer", "float", "datetime", "category"], key="dtype_target")
+            col = st.selectbox("Numerical column", numeric_cols, key="transform_outlier_col")
+            values = numeric_values(df[col])
+            if values.empty:
+                st.info("This column contains no numeric values to screen.")
+            else:
+                q1, q3 = values.quantile([.25, .75])
+                iqr = q3 - q1
+                lower, upper = q1 - 1.5 * iqr, q3 + 1.5 * iqr
+                numeric_series = pd.to_numeric(df[col], errors="coerce").replace(
+                    [float("inf"), float("-inf")],
+                    float("nan"),
+                )
+                mask = (numeric_series < lower) | (numeric_series > upper)
+                count = int(mask.sum())
+                st.write(
+                    f"Detected **{count}** IQR outliers. Bounds: "
+                    f"{lower:.4g} to {upper:.4g}"
+                )
+                action = st.radio(
+                    "Treatment",
+                    ["Remove outlier rows", "Cap values to IQR bounds"],
+                    horizontal=True,
+                    key="transform_outlier_action"
+                )
+                if st.button("Apply outlier treatment"):
+                    updated = df.copy(deep=True)
+                    if action == "Remove outlier rows":
+                        updated = updated.loc[~mask].copy()
+                        message = f"Removed {count} rows with IQR outliers in {col}."
+                    else:
+                        clipped = numeric_series.clip(lower, upper)
+                        updated[col] = updated[col].where(numeric_series.isna(), clipped)
+                        message = f"Capped {count} IQR outliers in {col}."
+                    _save_transformation(updated, message)
+                    st.rerun()
+
+    with st.expander("Convert data types"):
+        col = st.selectbox("Column to convert", df.columns, key="dtype_col")
+        dtype = st.selectbox(
+            "Target type",
+            ["string", "integer", "float", "datetime", "category"],
+            key="dtype_target"
+        )
         if st.button("Convert data type"):
             try:
-                converted=df.copy()
-                if dtype=="integer": converted[col]=pd.to_numeric(converted[col], errors="raise").astype("Int64")
-                elif dtype=="float": converted[col]=pd.to_numeric(converted[col], errors="raise")
-                elif dtype=="datetime": converted[col]=pd.to_datetime(converted[col], errors="raise")
-                elif dtype=="category": converted[col]=converted[col].astype("category")
-                else: converted[col]=converted[col].astype("string")
-                st.session_state.cleaned_df=converted; _log(f"Converted {col} to {dtype}."); st.rerun()
-            except Exception as exc: st.error(f"Conversion failed: {exc}")
-    with st.expander("5 · Column management"):
-        col=st.selectbox("Column", df.columns, key="manage_col")
-        new_name=st.text_input("New column name", value=str(col), key="rename_value")
-        c1,c2=st.columns(2)
-        if c1.button("Rename column"):
-            if not new_name.strip(): st.error("Column name cannot be empty.")
-            elif new_name != col and new_name in df.columns: st.error("That column name already exists.")
-            else: st.session_state.cleaned_df=df.rename(columns={col:new_name}); _log(f"Renamed column {col} to {new_name}."); st.rerun()
-        if c2.button("Remove selected column"):
-            st.session_state.cleaned_df=df.drop(columns=[col]); _log(f"Removed column {col}."); st.rerun()
-        if st.button("Remove all-empty columns"):
-            empty=[c for c in df.columns if df[c].isna().all()]
-            st.session_state.cleaned_df=df.drop(columns=empty); _log(f"Removed all-empty columns: {empty or 'none'}."); st.rerun()
-    with st.expander("6 · Text cleaning"):
-        text_cols=df.select_dtypes(include=["object","string","category"]).columns.tolist()
-        if not text_cols: st.info("No text columns detected.")
-        else:
-            col=st.selectbox("Text column", text_cols, key="text_col")
-            action=st.selectbox("Standardization", ["Trim leading/trailing spaces", "Lowercase", "Uppercase", "Title Case"])
-            if st.button("Apply text cleaning"):
-                result=df.copy(); s=result[col].astype("string")
-                if action=="Trim leading/trailing spaces": result[col]=s.str.strip()
-                elif action=="Lowercase": result[col]=s.str.lower()
-                elif action=="Uppercase": result[col]=s.str.upper()
-                else: result[col]=s.str.title()
-                st.session_state.cleaned_df=result; _log(f"Applied {action.lower()} to {col}."); st.rerun()
-    st.divider()
-    st.markdown("#### Current cleaned preview")
-    st.dataframe(st.session_state.cleaned_df.head(20), use_container_width=True)
-    # Final quality gate: do not mark the workflow complete while common
-    # data-quality issues remain in the working copy.
-    remaining_missing = int(st.session_state.cleaned_df.isna().sum().sum())
-    remaining_duplicates = int(st.session_state.cleaned_df.duplicated().sum())
+                updated = df.copy(deep=True)
+                if dtype == "integer":
+                    updated[col] = pd.to_numeric(updated[col], errors="raise").astype("Int64")
+                elif dtype == "float":
+                    updated[col] = pd.to_numeric(updated[col], errors="raise")
+                elif dtype == "datetime":
+                    updated[col] = pd.to_datetime(updated[col], errors="raise")
+                elif dtype == "category":
+                    updated[col] = updated[col].astype("category")
+                else:
+                    updated[col] = updated[col].astype("string")
+            except (TypeError, ValueError) as exc:
+                st.error(f"Conversion failed: {exc}")
+            else:
+                _save_transformation(updated, f"Converted {col} to {dtype}.")
+                st.rerun()
 
-    st.markdown("#### Final data-quality check")
-    q1, q2 = st.columns(2)
-    q1.metric("Missing cells remaining", remaining_missing)
-    q2.metric("Duplicate rows remaining", remaining_duplicates)
-
-    if remaining_missing == 0 and remaining_duplicates == 0:
-        if st.button("Mark cleaning reviewed", type="primary"):
-            st.session_state.cleaning_reviewed = True
-            st.success("Quality checks passed. Comparison and downloads are now available.")
-    else:
-        st.warning(
-            "Cleaning is not complete yet. Resolve all remaining missing values "
-            "and duplicate rows before marking the dataset as reviewed."
-        )
-        if remaining_duplicates > 0 and st.button("Remove all remaining duplicate rows"):
-            before = len(st.session_state.cleaned_df)
-            st.session_state.cleaned_df = st.session_state.cleaned_df.drop_duplicates().copy()
-            removed = before - len(st.session_state.cleaned_df)
-            _log(f"Removed {removed} remaining duplicate rows in final quality check.")
+    with st.expander("Manage columns"):
+        col = st.selectbox("Column", df.columns, key="manage_col")
+        new_name = st.text_input("New column name", value=str(col), key="rename_value")
+        action_a, action_b = st.columns(2)
+        if action_a.button("Rename column"):
+            if not new_name.strip():
+                st.error("Column name cannot be empty.")
+            elif new_name != col and new_name in df.columns:
+                st.error("That column name already exists.")
+            else:
+                updated = df.rename(columns={col: new_name})
+                _save_transformation(updated, f"Renamed column {col} to {new_name}.")
+                st.rerun()
+        if action_b.button("Remove selected column"):
+            updated = df.drop(columns=[col])
+            _save_transformation(updated, f"Removed column {col}.")
             st.rerun()
+        if st.button("Remove all-empty columns"):
+            empty_cols = [column for column in df.columns if df[column].isna().all()]
+            updated = df.drop(columns=empty_cols)
+            _save_transformation(updated, f"Removed all-empty columns: {empty_cols or 'none'}.")
+            st.rerun()
+
+    with st.expander("Standardize text"):
+        text_cols = df.select_dtypes(include=["object", "string", "category"]).columns.tolist()
+        if not text_cols:
+            st.info("No text columns detected.")
+        else:
+            col = st.selectbox("Text column", text_cols, key="text_col")
+            action = st.selectbox(
+                "Standardization",
+                ["Trim leading/trailing spaces", "Lowercase", "Uppercase", "Title Case"],
+                key="text_action"
+            )
+            if st.button("Apply text transformation"):
+                updated = df.copy(deep=True)
+                text = updated[col].astype("string")
+                if action == "Trim leading/trailing spaces":
+                    updated[col] = text.str.strip()
+                elif action == "Lowercase":
+                    updated[col] = text.str.lower()
+                elif action == "Uppercase":
+                    updated[col] = text.str.upper()
+                else:
+                    updated[col] = text.str.title()
+                _save_transformation(updated, f"Applied {action.lower()} to {col}.")
+                st.rerun()
+
+    st.markdown("### Transformation review")
+    remaining_missing = int(df.isna().sum().sum())
+    remaining_duplicates = int(df.duplicated().sum())
+    metric_a, metric_b = st.columns(2)
+    metric_a.metric("Missing cells", f"{remaining_missing:,}")
+    metric_b.metric("Duplicate rows", f"{remaining_duplicates:,}")
+    if remaining_missing or remaining_duplicates:
+        st.info(
+            "These remaining quality issues will be reported. You can proceed "
+            "if they are intentional or acceptable for your analysis."
+        )
+    if st.button("Mark transformations reviewed", type="primary"):
+        st.session_state.transformations_reviewed = True
+        st.success("Transformation review complete. Your results are ready to communicate.")
+
+    st.markdown("### Transformed data preview")
+    st.dataframe(df.head(20), use_container_width=True)

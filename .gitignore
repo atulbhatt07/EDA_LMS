@@ -10,3 +10,16 @@ __pycache__/
 *.xlsx
 *.parquet
 secrets.toml
+
+# Backup files
+*_backup.py
+
+# Personal documents
+*.docx
+*.pdf
+
+# Python environment
+.venv/
+__pycache__/
+.env
+.streamlit/secrets.toml

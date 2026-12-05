@@ -3,7 +3,7 @@ import streamlit as st
 def render_overview():
     df = st.session_state.original_df
     if df is None:
-        st.info("Upload a CSV dataset first.")
+        st.info("Upload a CSV or Excel dataset first.")
         return
     numeric = df.select_dtypes(include="number").columns.tolist()
     categorical = df.select_dtypes(exclude="number").columns.tolist()

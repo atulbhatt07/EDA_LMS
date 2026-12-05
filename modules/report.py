@@ -1,30 +1,33 @@
 import streamlit as st
-import pandas as pd
 from datetime import datetime
 
 def render_downloads():
     original=st.session_state.original_df
     cleaned=st.session_state.cleaned_df
-    if original is None: st.info("Upload a CSV dataset first."); return
+    if original is None: st.info("Upload a CSV or Excel dataset first."); return
     if not st.session_state.eda_completed:
-        st.warning("Complete EDA review before downloading."); return
-    if not st.session_state.cleaning_reviewed:
-        st.warning("Review the cleaning section before downloading."); return
+        st.warning("Mark the EDA review complete before downloading.")
+        return
+    if not st.session_state.outliers_reviewed:
+        st.warning("Review Outlier Detection before downloading.")
+        return
+    if not st.session_state.transformations_reviewed:
+        st.warning("Complete Data Transformation before downloading.")
+        return
+
     remaining_missing = int(cleaned.isna().sum().sum())
     remaining_duplicates = int(cleaned.duplicated().sum())
     if remaining_missing > 0 or remaining_duplicates > 0:
-        st.error(
-            f"Download blocked: the working dataset still has {remaining_missing} missing "
-            f"cells and {remaining_duplicates} duplicate rows. Return to Data Cleaning "
-            "and resolve these issues first."
+        st.info(
+            f"The report will note {remaining_missing:,} remaining missing cells and "
+            f"{remaining_duplicates:,} duplicate rows. You may still export the data."
         )
-        return
     csv=cleaned.to_csv(index=False).encode("utf-8-sig")
     st.download_button("⬇ Download cleaned CSV", data=csv,
         file_name=f"{st.session_state.filename.rsplit('.',1)[0]}_cleaned.csv",
         mime="text/csv", type="primary", use_container_width=True)
     summary = [
-        "SmartEDA Cleaning Summary",
+        "SmartEDA Data Preparation Summary",
         f"Generated: {datetime.now().isoformat(timespec='seconds')}",
         f"Original file: {st.session_state.filename}",
         f"Original shape: {original.shape}",
@@ -46,7 +49,7 @@ def render_downloads():
 <tr><td>Missing cells</td><td>{int(original.isna().sum().sum())}</td><td>{int(cleaned.isna().sum().sum())}</td></tr>
 <tr><td>Duplicate rows</td><td>{int(original.duplicated().sum())}</td><td>{int(cleaned.duplicated().sum())}</td></tr></table>
 <h2>Original descriptive statistics</h2>{original.describe(include="all").to_html()}
-<h2>Cleaning activity</h2><ul>{''.join('<li>'+x.replace('&','&amp;').replace('<','&lt;').replace('>','&gt;')+'</li>' for x in st.session_state.cleaning_log) or '<li>No operations applied</li>'}</ul>
+<h2>Data preparation activity</h2><ul>{''.join('<li>'+x.replace('&','&amp;').replace('<','&lt;').replace('>','&gt;')+'</li>' for x in st.session_state.cleaning_log) or '<li>No operations applied</li>'}</ul>
 </body></html>"""
     st.download_button("⬇ Download EDA report (.html)", data=report.encode("utf-8"),
         file_name="smarteda_eda_report.html", mime="text/html")
